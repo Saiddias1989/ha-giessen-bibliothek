@@ -35,7 +35,7 @@ function element(tag, className = '', text) {
 }
 
 function checkoutRevision(loan) {
-  return JSON.stringify([loan.issue_id, loan.due, loan.renewals_left]);
+  return JSON.stringify([loan.entryId, loan.issue_id, loan.due, loan.renewals_left]);
 }
 
 function dayKey(now, zone) {
@@ -108,10 +108,16 @@ class SaidLibraryLoans extends HTMLElement {
   }
 
   _getLoans() {
-    const sensor = this._hass?.states?.[loanSensor];
-    if (this._hass?.connected === false || !/^[0-9]+$/.test(sensor?.state ?? '') ||
-        !Array.isArray(sensor.attributes?.ausleihen)) return null;
-    return sensor.attributes.ausleihen;
+    const states = this._hass?.states || {};
+    const accounts = Object.entries(states).filter(([id, sensor]) =>
+      id === loanSensor || sensor.attributes?.bibliothek_entry_id);
+    const valid = accounts.filter(([, sensor]) => /^\d+$/.test(sensor.state) && Array.isArray(sensor.attributes.ausleihen));
+    this._partial = valid.length < accounts.length;
+    if (!valid.length || this._hass.connected === false) return null;
+    return valid.flatMap(([, sensor]) => sensor.attributes.ausleihen.map(loan => ({
+      ...loan, entryId: sensor.attributes.bibliothek_entry_id, account: sensor.attributes.friendly_name
+    }))).sort((a,b) => a.due.localeCompare(b.due));
+
   }
 
   _canRenew(loan) {
@@ -132,14 +138,26 @@ class SaidLibraryLoans extends HTMLElement {
       this._confirmation = null;
       this._message(responseMessages.changed);
     }
-    const signature = JSON.stringify([loans, this._hass?.user?.is_admin, this._confirmation,
+    const signature = JSON.stringify([loans, this._partial, this._hass?.user?.is_admin, this._confirmation,
       this._pending, this._blockedRevision.size, day]);
     if (signature === this._signature) return;
     this._signature = signature;
     this._summary.textContent = !loans ? 'Das Bibliothekskonto ist gerade nicht verfügbar.'
       : !loans.length ? 'Du hast gerade keine Medien ausgeliehen.'
         : loans.length + (loans.length === 1 ? ' Ausleihe' : ' Ausleihen') + ' · nach Rückgabedatum';
-    this._list.replaceChildren(...(loans || []).map((loan, index) => this._row(loan, day, index)));
+    if (this._partial && loans) this._summary.textContent += ' · Ein Konto ist nicht verfügbar';
+    this._list.replaceChildren();
+    let previous;
+    (loans || []).forEach((loan, index) => {
+      if (previous !== loan.due) {
+        const heading = element('li', '', 'Rückgabe am ' + formatDate(loan.due));
+        heading.style.display = 'block';
+        heading.style.fontWeight = 'bold';
+        this._list.append(heading);
+        previous = loan.due;
+      }
+      this._list.append(this._row(loan, day, index));
+    });
   }
 
   _row(loan, day, index) {
@@ -160,13 +178,17 @@ class SaidLibraryLoans extends HTMLElement {
     }
     const copy = element('div', 'copy');
     copy.append(element('strong', 'title', loan.title));
+    if (loan.account) copy.append(element('small', '', loan.account));
     if (loan.author) copy.append(element('small', '', loan.author));
     const remaining = (millis(loan.due) - millis(day)) / 86400000;
     const due = element('span', 'due', 'Rückgabe ' + formatDate(loan.due) +
       (remaining < 0 ? ' · überfällig' : remaining === 0 ? ' · heute' :
         remaining === 1 ? ' · morgen' : remaining <= 5 ? ' · in ' + remaining + ' Tagen' : ''));
     due.dataset.soon = String(remaining <= 5);
-    copy.append(due, element('small', '', renewalDetails(loan)));
+    const status = loan.renewals_left === 0 ? 'Verlängerungen ausgeschöpft'
+      : loan.renewable_from && loan.renewable_from > day ? 'Später verlängerbar'
+      : loan.can_renew_online ? 'Jetzt verlängerbar' : 'Online-Verlängerung nicht angeboten';
+    copy.append(due, element('strong', 'due', status), element('small', '', renewalDetails(loan)));
     const revision = checkoutRevision(loan);
     if (this._canRenew(loan) || this._pending === revision) {
       const actions = element('div', 'actions');
@@ -221,6 +243,7 @@ class SaidLibraryLoans extends HTMLElement {
     try {
       const response = await this._hass.callWS({
         type: 'giessen_bibliothek/renew_checkout',
+        ...(loan.entryId ? {entry_id: loan.entryId} : {}),
         issue_id: loan.issue_id,
         expected_due: loan.due,
         expected_renewals_left: loan.renewals_left

@@ -37,3 +37,11 @@ Der Verlängern-Knopf ist für Home-Assistant-Administratoren verfügbar, wenn d
 Die Zugangsdaten werden in deiner Home-Assistant-Konfiguration gespeichert. Die Integration unterstützt pro Home-Assistant-Instanz ein Bibliothekskonto. Sie verarbeitet die Webseiten des Bibliotheksportals. Bei Änderungen am Portal kann ein Update der Integration nötig sein.
 
 Die Integration ist ein unabhängiges Community-Projekt. Hänge an öffentliche Fehlermeldungen keine Kontodaten, Ausleihlisten oder Sicherungen an.
+
+## Neuerungen in 1.3.0
+
+- Die Dashboard-Karte gruppiert Ausleihen nach Rückgabedatum und zeigt den Verlängerungsstatus direkt am Medium an.
+- Jedes Bibliothekskonto erhält einen schreibgeschützten Home-Assistant-Kalender mit ganztägigen Rückgabeterminen.
+- Weitere Konten lassen sich über **Einstellungen → Geräte & Dienste → Integration hinzufügen** verbinden. Die Dashboard-Karte zeigt die Ausleihen der verbundenen Konten gemeinsam.
+
+Aktualisiere bei einer manuell installierten Dashboard-Karte auch die JavaScript-Datei und erhöhe gegebenenfalls den Versionsparameter ihrer Ressourcen-URL. Die Benachrichtigung zum Rückgabetermin kannst du über den Rückgabewarnsensor und eine eigene Home-Assistant-Automation einrichten.

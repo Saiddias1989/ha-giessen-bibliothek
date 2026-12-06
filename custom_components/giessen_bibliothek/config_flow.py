@@ -37,15 +37,18 @@ class LibraryConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return None
 
     async def async_step_user(self, user_input: dict | None = None):
-        if self._async_current_entries():
-            return self.async_abort(reason="single_instance_allowed")
+
         errors = {}
         if user_input is not None:
             if error := await self._validate(user_input):
                 errors["base"] = error
             else:
+                username = user_input[CONF_USERNAME].strip()
+                self._async_abort_entries_match({CONF_USERNAME: username})
+                await self.async_set_unique_id(username)
+                self._abort_if_unique_id_configured()
                 return self.async_create_entry(
-                    title="Stadtbibliothek Gießen",
+                    title=f"Stadtbibliothek Gießen · {username[-4:]}",
                     data={**user_input, CONF_USERNAME: user_input[CONF_USERNAME].strip()},
                 )
         return self.async_show_form(step_id="user", data_schema=_FIELDS, errors=errors)
@@ -59,6 +62,8 @@ class LibraryConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if error := await self._validate(user_input):
                 errors["base"] = error
             else:
+                if user_input[CONF_USERNAME].strip() != self._get_reauth_entry().data[CONF_USERNAME]:
+                    return self.async_abort(reason="wrong_account")
                 return self.async_update_reload_and_abort(
                     self._get_reauth_entry(),
                     data_updates={**user_input, CONF_USERNAME: user_input[CONF_USERNAME].strip()},

@@ -4,14 +4,28 @@
       "user": {
         "title": "Connect library account",
         "description": "Home Assistant reads the current loans and all reported renewal information once an hour.",
-        "data": {"username": "Library card number or username", "password": "Library password"}
+        "data": {
+          "username": "Library card number or username",
+          "password": "Library password"
+        }
       },
       "reauth_confirm": {
         "title": "Reconnect library account",
-        "data": {"username": "Library card number or username", "password": "Library password"}
+        "data": {
+          "username": "Library card number or username",
+          "password": "Library password"
+        }
       }
     },
-    "error": {"invalid_auth": "The library rejected the sign-in.", "cannot_connect": "Could not read the library account."},
-    "abort": {"single_instance_allowed": "A library account is already connected.", "reauth_successful": "Library reconnected."}
+    "error": {
+      "invalid_auth": "The library rejected the sign-in.",
+      "cannot_connect": "Could not read the library account."
+    },
+    "abort": {
+      "single_instance_allowed": "A library account is already connected.",
+      "reauth_successful": "Library reconnected.",
+      "already_configured": "This account is already connected.",
+      "wrong_account": "Use the same account."
+    }
   }
 }

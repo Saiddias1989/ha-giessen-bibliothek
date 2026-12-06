@@ -14,7 +14,13 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 class LibraryLoans(CoordinatorEntity, SensorEntity):
     _attr_name = "Stadtbibliothek Ausleihen"
-    _attr_unique_id = "giessen_bibliothek_ausleihen"
+    def __init__(self, coordinator):
+        super().__init__(coordinator)
+        entry = coordinator.config_entry
+        if entry.unique_id is not None:
+            self._attr_name += f" · {entry.title}"
+        self._attr_unique_id = "giessen_bibliothek_ausleihen" if entry.unique_id is None else f"{entry.entry_id}_giessen_bibliothek_ausleihen"
+
     _attr_icon = "mdi:bookshelf"
     _unrecorded_attributes = frozenset({"ausleihen"})
 
@@ -26,6 +32,7 @@ class LibraryLoans(CoordinatorEntity, SensorEntity):
     def extra_state_attributes(self) -> dict:
         return {
             "konto": ACCOUNT_URL,
+            "bibliothek_entry_id": self.coordinator.config_entry.entry_id,
             "ausleihen": [
                 {
                     **asdict(loan),

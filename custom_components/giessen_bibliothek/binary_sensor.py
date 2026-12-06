@@ -15,7 +15,13 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 class LibraryDueWarning(CoordinatorEntity, BinarySensorEntity):
     _attr_name = "Stadtbibliothek Rückgabewarnung"
-    _attr_unique_id = "giessen_bibliothek_rueckgabewarnung"
+    def __init__(self, coordinator):
+        super().__init__(coordinator)
+        entry = coordinator.config_entry
+        if entry.unique_id is not None:
+            self._attr_name += f" · {entry.title}"
+        self._attr_unique_id = "giessen_bibliothek_rueckgabewarnung" if entry.unique_id is None else f"{entry.entry_id}_giessen_bibliothek_rueckgabewarnung"
+
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
     _attr_icon = "mdi:book-clock-outline"
 

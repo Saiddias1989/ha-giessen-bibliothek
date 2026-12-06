@@ -8,7 +8,7 @@ import logging
 import re
 from urllib.error import HTTPError, URLError
 
-import probatio
+import probatio as vol
 
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
@@ -22,7 +22,7 @@ from .koha import InvalidAuthentication, InvalidPage, KohaClient, Loan
 
 DOMAIN = "giessen_bibliothek"
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.CALENDAR]
 WARNING_DAYS = 5
 _LOGGER = logging.getLogger(__name__)
 
@@ -81,10 +81,11 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
 @websocket_api.require_admin
 @websocket_api.websocket_command({
-    probatio.Required("type"): f"{DOMAIN}/renew_checkout",
-    probatio.Required("issue_id"): str,
-    probatio.Required("expected_due"): str,
-    probatio.Required("expected_renewals_left"): probatio.Any(int, None),
+    vol.Required("type"): f"{DOMAIN}/renew_checkout",
+    vol.Optional("entry_id"): str,
+    vol.Required("issue_id"): str,
+    vol.Required("expected_due"): str,
+    vol.Required("expected_renewals_left"): vol.Any(int, None),
 })
 @websocket_api.async_response
 async def _websocket_renew(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
@@ -94,10 +95,12 @@ async def _websocket_renew(hass: HomeAssistant, connection: websocket_api.Active
     if not re.fullmatch(r"[0-9]{1,15}", issue_id) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", due):
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, "Invalid checkout")
         return
-    entry = next(
-        (entry for entry in hass.config_entries.async_entries(DOMAIN) if entry.state is ConfigEntryState.LOADED),
-        None,
-    )
+    entries = hass.config_entries.async_entries(DOMAIN)
+    entry = next((item for item in entries if item.entry_id == msg.get("entry_id")), None)
+    if "entry_id" not in msg and len(entries) == 1:
+        entry = entries[0]
+    if entry and entry.state is not ConfigEntryState.LOADED:
+        entry = None
     status = "unavailable" if entry is None else await entry.runtime_data.async_renew_checkout(issue_id, due, left)
     connection.send_result(msg["id"], {"status": status})
 
