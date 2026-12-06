@@ -1,0 +1,17 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Bibliothekskonto verbinden",
+        "description": "Home Assistant liest stündlich die aktuellen Ausleihen, Fälligkeiten und Verlängerungsmöglichkeiten.",
+        "data": {"username": "Leseausweisnummer oder Benutzername", "password": "Bibliothekspasswort"}
+      },
+      "reauth_confirm": {
+        "title": "Bibliothekskonto erneut verbinden",
+        "data": {"username": "Leseausweisnummer oder Benutzername", "password": "Bibliothekspasswort"}
+      }
+    },
+    "error": {"invalid_auth": "Die Bibliothek hat die Anmeldung abgelehnt.", "cannot_connect": "Das Bibliothekskonto konnte nicht gelesen werden."},
+    "abort": {"single_instance_allowed": "Ein Bibliothekskonto ist bereits verbunden.", "reauth_successful": "Das Bibliothekskonto ist wieder verbunden."}
+  }
+}
