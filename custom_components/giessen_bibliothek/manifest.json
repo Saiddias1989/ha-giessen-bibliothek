@@ -1,0 +1,14 @@
+{
+  "domain": "giessen_bibliothek",
+  "name": "Stadtbibliothek Gießen",
+  "version": "1.2.0",
+  "config_flow": true,
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "documentation": "https://github.com/Saiddias1989/ha-giessen-bibliothek#readme",
+  "issue_tracker": "https://github.com/Saiddias1989/ha-giessen-bibliothek/issues",
+  "codeowners": [
+    "@Saiddias1989"
+  ],
+  "requirements": []
+}
