@@ -1,0 +1,242 @@
+const loanSensor = 'sensor.stadtbibliothek_ausleihen';
+const accountUrl = 'https://sb-giessen.lmscloud.net/cgi-bin/koha/opac-user.pl';
+const isoDate = /^\d{4}-\d{2}-\d{2}$/;
+const coverUrl = /^https:\/\/cover\.ekz\.de\/[0-9X-]{8,25}\.(?:jpe?g|png)$/i;
+const responseMessages = {
+  renewed: 'Die Bibliothek hat die Verlängerung bestätigt.',
+  changed: 'Die Ausleihe hat sich inzwischen geändert. Prüfe die aktualisierte Liste.',
+  denied: 'Die Bibliothek hat die Verlängerung abgelehnt.',
+  auth: 'Bitte verbinde das Bibliothekskonto in Home Assistant erneut.',
+  unavailable: 'Das Bibliothekskonto ist gerade nicht erreichbar.',
+  unconfirmed: 'Die Verlängerung konnte nicht bestätigt werden. Prüfe die Frist im Bibliothekskonto, bevor du es erneut versuchst.'
+};
+
+function formatDate(iso) {
+  return isoDate.test(iso) ? iso.split('-').reverse().join('.') : 'unbekannt';
+}
+
+function renewalDetails(loan) {
+  const count = loan.renewals_left;
+  const balance = count === 0 ? 'Keine Verlängerungen übrig'
+    : Number.isInteger(count)
+      ? count + (Number.isInteger(loan.renewals_allowed) ? ' von ' + loan.renewals_allowed : '') + ' Verlängerungen übrig'
+      : '';
+  const status = loan.renewable_from ? 'frühestens ' + formatDate(loan.renewable_from)
+    : loan.renewal_note && count !== 0 ? loan.renewal_note
+      : loan.can_renew_online && count !== 0 ? 'online möglich' : '';
+  return [balance, status].filter(Boolean).join(' · ') || 'Restliche Verlängerungen unbekannt';
+}
+
+function element(tag, className = '', text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function checkoutRevision(loan) {
+  return JSON.stringify([loan.issue_id, loan.due, loan.renewals_left]);
+}
+
+function dayKey(now, zone) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('de-DE', {
+    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(now).map(part => [part.type, part.value]));
+  return parts.year + '-' + parts.month + '-' + parts.day;
+}
+
+function millis(day) {
+  return Date.parse(day + 'T00:00:00Z');
+}
+
+class SaidLibraryLoans extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({mode: 'open'}).innerHTML = `
+      <style>
+        :host{display:block;color:var(--primary-text-color,#f4f0e9)}
+        *{box-sizing:border-box}
+        ha-card{padding:clamp(12px,3vw,19px);border-radius:16px;background:var(--ha-card-background,#26303e)}
+        p{margin:0} header{display:grid;gap:6px;margin:0 0 7px}
+        h2{margin:0 0 2px;font-size:19px;font-weight:650}
+        .summary{font-size:14px;font-weight:650}
+        .feedback{font-size:13px;color:#edc395;overflow-wrap:anywhere}
+        .feedback[data-success=true]{color:#addab6}
+        .feedback:empty{display:none}
+        ul{list-style:none;padding:0;margin:0}
+        li{display:grid;grid-template-columns:52px minmax(0,1fr);gap:10px 13px;
+           padding:12px 0;border-bottom:1px solid var(--divider-color,#ffffff14)}
+        li:last-child{border-bottom:0}
+        .cover{position:relative;display:grid;place-items:center;align-self:start;min-height:73px;
+          width:52px;overflow:hidden;border-radius:7px;background:#ffffff0b}
+        .cover img{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--ha-card-background,#26303e)}
+        .copy{display:grid;align-content:start;gap:4px;min-width:0;overflow-wrap:anywhere}
+        .title{font-weight:650;line-height:1.28}
+        small{font-size:12px;color:var(--secondary-text-color,#a9afbf)}
+        .due{font-size:13px}.due[data-soon=true]{color:#f3be89}
+        .actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;margin-top:3px}
+        .prompt{font-size:12px;flex-basis:100%}
+        button{font:inherit;font-size:12px;min-height:36px;border-radius:9px;padding:5px 11px;cursor:pointer;
+          color:inherit;background:#ffffff0c;border:1px solid #ffffff24}
+        button.primary{background:#b7d5bd;color:#162e24;border-color:#b7d5bd;font-weight:650}
+        button:focus-visible,a:focus-visible{outline:2px solid #b7d5bd;outline-offset:3px}
+        button:disabled{opacity:.55;cursor:default}
+        footer{margin-top:7px;padding-top:10px;border-top:1px solid var(--divider-color,#ffffff14)}
+        a{color:inherit;text-underline-offset:3px;font-size:13px}
+        @media(max-width:370px){li{grid-template-columns:44px minmax(0,1fr);gap:8px}.cover{width:44px;min-height:62px}}
+      </style>
+      <ha-card>
+        <header><h2 hidden>Stadtbibliothek Gießen</h2><p class="summary"></p><p class="feedback" role="status"></p></header>
+        <ul aria-label="Ausgeliehene Medien"></ul>
+        <footer><a href="${accountUrl}" target="_blank" rel="noopener noreferrer">Bibliothekskonto öffnen</a></footer>
+      </ha-card>`;
+    this._summary = this.shadowRoot.querySelector('.summary');
+    this._feedback = this.shadowRoot.querySelector('.feedback');
+    this._list = this.shadowRoot.querySelector('ul');
+    this._blockedRevision = new Set();
+  }
+
+  setConfig(config) {
+    this.shadowRoot.querySelector('h2').hidden = !config.show_title;
+  }
+
+  getCardSize() { return 7; }
+
+  set hass(hass) {
+    this._hass = hass;
+    this.render();
+  }
+
+  _getLoans() {
+    const sensor = this._hass?.states?.[loanSensor];
+    if (this._hass?.connected === false || !/^[0-9]+$/.test(sensor?.state ?? '') ||
+        !Array.isArray(sensor.attributes?.ausleihen)) return null;
+    return sensor.attributes.ausleihen;
+  }
+
+  _canRenew(loan) {
+    return this._hass?.user?.is_admin === true && typeof this._hass.callWS === 'function' &&
+      loan.can_renew_online && loan.renewals_left !== 0 && /^[0-9]{1,15}$/.test(loan.issue_id ?? '') &&
+      isoDate.test(loan.due) && !this._blockedRevision.has(checkoutRevision(loan));
+  }
+
+  _message(text, success = false) {
+    this._feedback.dataset.success = String(success);
+    this._feedback.textContent = text;
+  }
+
+  render() {
+    const loans = this._getLoans();
+    const day = dayKey(Date.now(), this._hass?.config?.time_zone || 'Europe/Berlin');
+    if (this._confirmation && !loans?.some(loan => checkoutRevision(loan) === this._confirmation && this._canRenew(loan))) {
+      this._confirmation = null;
+      this._message(responseMessages.changed);
+    }
+    const signature = JSON.stringify([loans, this._hass?.user?.is_admin, this._confirmation,
+      this._pending, this._blockedRevision.size, day]);
+    if (signature === this._signature) return;
+    this._signature = signature;
+    this._summary.textContent = !loans ? 'Das Bibliothekskonto ist gerade nicht verfügbar.'
+      : !loans.length ? 'Du hast gerade keine Medien ausgeliehen.'
+        : loans.length + (loans.length === 1 ? ' Ausleihe' : ' Ausleihen') + ' · nach Rückgabedatum';
+    this._list.replaceChildren(...(loans || []).map((loan, index) => this._row(loan, day, index)));
+  }
+
+  _row(loan, day, index) {
+    const item = element('li');
+    const art = element('span', 'cover');
+    art.setAttribute('aria-hidden', 'true');
+    const icon = element('ha-icon');
+    icon.setAttribute('icon', 'mdi:book-outline');
+    art.append(icon);
+    if (coverUrl.test(loan.cover_url ?? '')) {
+      const image = element('img');
+      image.alt = '';
+      image.loading = 'lazy';
+      image.referrerPolicy = 'no-referrer';
+      image.addEventListener('error', () => image.remove(), {once: true});
+      image.src = loan.cover_url;
+      art.append(image);
+    }
+    const copy = element('div', 'copy');
+    copy.append(element('strong', 'title', loan.title));
+    if (loan.author) copy.append(element('small', '', loan.author));
+    const remaining = (millis(loan.due) - millis(day)) / 86400000;
+    const due = element('span', 'due', 'Rückgabe ' + formatDate(loan.due) +
+      (remaining < 0 ? ' · überfällig' : remaining === 0 ? ' · heute' :
+        remaining === 1 ? ' · morgen' : remaining <= 5 ? ' · in ' + remaining + ' Tagen' : ''));
+    due.dataset.soon = String(remaining <= 5);
+    copy.append(due, element('small', '', renewalDetails(loan)));
+    const revision = checkoutRevision(loan);
+    if (this._canRenew(loan) || this._pending === revision) {
+      const actions = element('div', 'actions');
+      const control = (caption, className, handler) => {
+        const button = element('button', className, caption);
+        button.type = 'button';
+        button.disabled = !!this._pending;
+        button.addEventListener('click', handler);
+        actions.append(button);
+        return button;
+      };
+      if (this._pending === revision) {
+        actions.append(element('small', '', 'Wird verlängert …'));
+      } else if (this._confirmation === revision) {
+        const prompt = element('span', 'prompt', 'Dieses Medium um eine Leihfrist verlängern?');
+        prompt.id = 'sa-library-confirm-' + index;
+        actions.append(prompt);
+        const confirm = control('Jetzt verlängern', 'primary', () => this._renew(loan));
+        confirm.dataset.confirm = 'true';
+        confirm.setAttribute('aria-describedby', prompt.id);
+        control('Abbrechen', '', () => {
+          this._confirmation = null;
+          this.render();
+          this.shadowRoot.querySelector('[data-start="' + index + '"]')?.focus();
+        });
+      } else {
+        const open = control('Verlängern', '', () => {
+          this._confirmation = revision;
+          this._message('');
+          this.render();
+          this.shadowRoot.querySelector('[data-confirm]')?.focus();
+        });
+        open.dataset.start = String(index);
+        open.setAttribute('aria-label', loan.title + ' verlängern');
+      }
+      copy.append(actions);
+    }
+    item.append(art, copy);
+    return item;
+  }
+
+  async _renew(loan) {
+    const revision = checkoutRevision(loan);
+    if (this._pending || this._confirmation !== revision || !this._canRenew(loan) ||
+        !this._getLoans()?.some(current => checkoutRevision(current) === revision)) return;
+    this._pending = revision;
+    this._confirmation = null;
+    this._message('Verlängerung wird gesendet …');
+    this.render();
+
+    let status;
+    try {
+      const response = await this._hass.callWS({
+        type: 'giessen_bibliothek/renew_checkout',
+        issue_id: loan.issue_id,
+        expected_due: loan.due,
+        expected_renewals_left: loan.renewals_left
+      });
+      status = Object.hasOwn(responseMessages, response?.status) ? response.status : 'unconfirmed';
+    } catch (error) {
+      status = error?.code === 'unauthorized' ? 'auth' : 'unconfirmed';
+    }
+    if (['renewed', 'unconfirmed', 'changed'].includes(status)) this._blockedRevision.add(revision);
+    this._pending = null;
+    this._message(loan.title + ' · ' + (Object.hasOwn(responseMessages, status)
+      ? responseMessages[status] : responseMessages.unconfirmed), status === 'renewed');
+    this.render();
+  }
+}
+
+if (!customElements.get('said-library-loans')) {
+  customElements.define('said-library-loans', SaidLibraryLoans);
+}
