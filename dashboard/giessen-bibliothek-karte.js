@@ -86,14 +86,15 @@ class SaidLibraryLoans extends HTMLElement {
         @media(max-width:370px){li{grid-template-columns:44px minmax(0,1fr);gap:8px}.cover{width:44px;min-height:62px}}
       </style>
       <ha-card>
-        <header><h2 hidden>Stadtbibliothek Gießen</h2><p class="summary"></p><p class="feedback" role="status"></p></header>
+        <header><h2 hidden>Stadtbibliothek Gießen</h2><p class="summary"></p><p class="feedback" role="status"></p><div class="fees"></div><div class="batch"></div></header>
         <ul aria-label="Ausgeliehene Medien"></ul>
-        <footer><a href="${accountUrl}" target="_blank" rel="noopener noreferrer">Bibliothekskonto öffnen</a></footer>
+        <footer><a href="${accountUrl}" target="_blank" rel="noopener noreferrer">Bibliothekskonto öffnen</a> · <a href="https://sb-giessen.lmscloud.net/cgi-bin/koha/opac-readingrecord.pl" target="_blank" rel="noopener noreferrer">Ausleihverlauf</a> · <a href="https://sb-giessen.lmscloud.net/cgi-bin/koha/opac-shelves.pl?op=list" target="_blank" rel="noopener noreferrer">Listen</a></footer>
       </ha-card>`;
     this._summary = this.shadowRoot.querySelector('.summary');
     this._feedback = this.shadowRoot.querySelector('.feedback');
     this._list = this.shadowRoot.querySelector('ul');
     this._blockedRevision = new Set();
+    this._selection = new Set();
   }
 
   setConfig(config) {
@@ -113,6 +114,7 @@ class SaidLibraryLoans extends HTMLElement {
       id === loanSensor || sensor.attributes?.bibliothek_entry_id);
     const valid = accounts.filter(([, sensor]) => /^\d+$/.test(sensor.state) && Array.isArray(sensor.attributes.ausleihen));
     this._partial = valid.length < accounts.length;
+    this._fees = valid.map(([, sensor]) => sensor.attributes.offene_gebuehren_cent);
     if (!valid.length || this._hass.connected === false) return null;
     return valid.flatMap(([, sensor]) => sensor.attributes.ausleihen.map(loan => ({
       ...loan, entryId: sensor.attributes.bibliothek_entry_id, account: sensor.attributes.friendly_name
@@ -122,7 +124,7 @@ class SaidLibraryLoans extends HTMLElement {
 
   _canRenew(loan) {
     return this._hass?.user?.is_admin === true && typeof this._hass.callWS === 'function' &&
-      loan.can_renew_online && loan.renewals_left !== 0 && /^[0-9]{1,15}$/.test(loan.issue_id ?? '') &&
+      !loan.reserved_by_other && loan.can_renew_online && loan.renewals_left !== 0 && /^[0-9]{1,15}$/.test(loan.issue_id ?? '') &&
       isoDate.test(loan.due) && !this._blockedRevision.has(checkoutRevision(loan));
   }
 
@@ -139,13 +141,29 @@ class SaidLibraryLoans extends HTMLElement {
       this._message(responseMessages.changed);
     }
     const signature = JSON.stringify([loans, this._partial, this._hass?.user?.is_admin, this._confirmation,
-      this._pending, this._blockedRevision.size, day]);
+      this._pending, this._blockedRevision.size, this._fees, [...this._selection], this._batchConfirm, day]);
     if (signature === this._signature) return;
     this._signature = signature;
     this._summary.textContent = !loans ? 'Das Bibliothekskonto ist gerade nicht verfügbar.'
       : !loans.length ? 'Du hast gerade keine Medien ausgeliehen.'
         : loans.length + (loans.length === 1 ? ' Ausleihe' : ' Ausleihen') + ' · nach Rückgabedatum';
     if (this._partial && loans) this._summary.textContent += ' · Ein Konto ist nicht verfügbar';
+    const fees = this.shadowRoot.querySelector('.fees');
+    const owed = this._fees.filter(value => Number.isInteger(value) && value > 0).reduce((sum, value) => sum + value, 0);
+    fees.textContent = owed ? 'Offene Gebühren · ' + (owed / 100).toLocaleString('de-DE', {style:'currency',currency:'EUR'}) : '';
+    const selected = (loans || []).filter(loan => this._selection.has(checkoutRevision(loan)) && this._canRenew(loan));
+    const batch = this.shadowRoot.querySelector('.batch');
+    batch.replaceChildren();
+    if (selected.length > 1) {
+      const button = element('button', '', this._batchConfirm === JSON.stringify(selected.map(checkoutRevision)) ? selected.length + ' Verlängerungen bestätigen' : 'Markierte verlängern (' + selected.length + ')');
+      button.type = 'button';
+      button.disabled = Boolean(this._pending);
+      button.addEventListener('click', () => {
+        if (this._batchConfirm === JSON.stringify(selected.map(checkoutRevision))) this._renewSelected(selected);
+        else { this._batchConfirm = JSON.stringify(selected.map(checkoutRevision)); this.render(); }
+      });
+      batch.append(button);
+    }
     this._list.replaceChildren();
     let previous;
     (loans || []).forEach((loan, index) => {
@@ -185,13 +203,27 @@ class SaidLibraryLoans extends HTMLElement {
       (remaining < 0 ? ' · überfällig' : remaining === 0 ? ' · heute' :
         remaining === 1 ? ' · morgen' : remaining <= 5 ? ' · in ' + remaining + ' Tagen' : ''));
     due.dataset.soon = String(remaining <= 5);
-    const status = loan.renewals_left === 0 ? 'Verlängerungen ausgeschöpft'
+    const status = loan.reserved_by_other ? 'Vorgemerkt · Verlängerung gesperrt' : loan.renewals_left === 0 ? 'Verlängerungen ausgeschöpft'
       : loan.renewable_from && loan.renewable_from > day ? 'Später verlängerbar'
       : loan.can_renew_online ? 'Jetzt verlängerbar' : 'Online-Verlängerung nicht angeboten';
     copy.append(due, element('strong', 'due', status), element('small', '', renewalDetails(loan)));
     const revision = checkoutRevision(loan);
     if (this._canRenew(loan) || this._pending === revision) {
       const actions = element('div', 'actions');
+      const label = element('label', '', ' Auswählen');
+      const pick = element('input');
+      pick.type = 'checkbox';
+      pick.checked = this._selection.has(revision);
+      pick.disabled = Boolean(this._pending);
+      pick.setAttribute('aria-label', loan.title + ' für Sammelverlängerung auswählen');
+      pick.addEventListener('change', () => {
+        if (pick.checked) this._selection.add(revision);
+        else this._selection.delete(revision);
+        this._batchConfirm = false;
+        this.render();
+      });
+      label.prepend(pick);
+      actions.append(label);
       const control = (caption, className, handler) => {
         const button = element('button', className, caption);
         button.type = 'button';
@@ -230,15 +262,8 @@ class SaidLibraryLoans extends HTMLElement {
     return item;
   }
 
-  async _renew(loan) {
+  async _requestRenewal(loan) {
     const revision = checkoutRevision(loan);
-    if (this._pending || this._confirmation !== revision || !this._canRenew(loan) ||
-        !this._getLoans()?.some(current => checkoutRevision(current) === revision)) return;
-    this._pending = revision;
-    this._confirmation = null;
-    this._message('Verlängerung wird gesendet …');
-    this.render();
-
     let status;
     try {
       const response = await this._hass.callWS({
@@ -253,6 +278,39 @@ class SaidLibraryLoans extends HTMLElement {
       status = error?.code === 'unauthorized' ? 'auth' : 'unconfirmed';
     }
     if (['renewed', 'unconfirmed', 'changed'].includes(status)) this._blockedRevision.add(revision);
+    return status;
+  }
+
+  async _renewSelected(loans) {
+    if (this._pending) return;
+    this._pending = 'batch';
+    this._batchConfirm = false;
+    this._confirmation = null;
+    this._message('Verlängerungen werden geprüft …');
+    this.render();
+    const results = [];
+    for (const loan of loans) {
+      const revision = checkoutRevision(loan);
+      const current = this._getLoans()?.find(item => checkoutRevision(item) === revision);
+      const status = current && this._canRenew(current) ? await this._requestRenewal(current) : 'changed';
+      this._selection.delete(revision);
+      results.push(loan.title + ' · ' + responseMessages[status]);
+    }
+    this._pending = null;
+    this._message(results.join(' / '));
+    this.render();
+  }
+
+  async _renew(loan) {
+    const revision = checkoutRevision(loan);
+    if (this._pending || this._confirmation !== revision || !this._canRenew(loan) ||
+        !this._getLoans()?.some(current => checkoutRevision(current) === revision)) return;
+    this._pending = revision;
+    this._confirmation = null;
+    this._message('Verlängerung wird gesendet …');
+    this.render();
+
+    const status = await this._requestRenewal(loan);
     this._pending = null;
     this._message(loan.title + ' · ' + (Object.hasOwn(responseMessages, status)
       ? responseMessages[status] : responseMessages.unconfirmed), status === 'renewed');
