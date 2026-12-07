@@ -101,6 +101,7 @@ class Loan:
     renewal_note: str
     cover_url: str | None
     issue_id: str | None
+    reserved_by_other: bool = False
 
 
 @dataclass(frozen=True)
@@ -151,6 +152,9 @@ def _loan(row: _Node) -> Loan | None:
         left = 0
 
     messages = [node.text() for node in renewal.nodes() if "usr-msg" in node.classes]
+    reserved = any("on_reserve" in node.classes or "no-renew-on-reserve" in node.classes
+                   for node in renewal.nodes()) or bool(re.search(
+        r"vorgemerkt|vormerkung|on reserve|on hold", renewal_text, re.I))
     earliest = next(
         (_date(node.text()) for node in renewal.nodes() if "no-renewal-before" in node.classes),
         None,
@@ -183,7 +187,7 @@ def _loan(row: _Node) -> Loan | None:
         renewals_left=left,
         renewals_allowed=allowed,
         renewable_from=earliest,
-        can_renew_online=any(
+        can_renew_online=not reserved and any(
             node.attributes.get("data-action") == _RENEW_ACTION
             or node.attributes.get("href", "").startswith(_RENEW_ACTION)
             for node in renewal.nodes("a")
@@ -191,6 +195,7 @@ def _loan(row: _Node) -> Loan | None:
         renewal_note=" ".join(message for message in messages if message and not earliest),
         cover_url=cover,
         issue_id=issue_id,
+        reserved_by_other=reserved,
     )
 
 
@@ -316,6 +321,20 @@ class KohaClient:
     def fetch_checkouts(self) -> tuple[Loan, ...]:
         """Get current loans, signing in again only if the session has expired."""
         return parse_checkouts(self._account_page())
+
+    def fetch_fee_cents(self) -> int | None:
+        """Read the outstanding total, accepting only the known table footer."""
+        root = self._fetch(ORIGIN + "/cgi-bin/koha/opac-account.pl")
+        table = next((node for node in root.nodes("table") if node.attributes.get("id") == "finestable"), None)
+        if table is None:
+            return None
+        for row in table.nodes("tr"):
+            cells = [cell for cell in row.children if isinstance(cell, _Node) and cell.tag in {"th", "td"}]
+            if len(cells) >= 2 and cells[0].text() == "Gesamtbetrag":
+                value = cells[1].text().replace("€", "").strip()
+                if re.fullmatch(r"-?\d+(?:\.\d{3})*,\d{2}", value):
+                    return int(value.replace(".", "").replace(",", ""))
+        return None
 
     def renew_checkout(self, issue_id: str, due: str, renewals_left: int | None) -> RenewalResult:
         """Renew one unchanged checkout and verify the Koha confirmation."""
