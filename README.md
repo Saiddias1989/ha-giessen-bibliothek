@@ -45,3 +45,9 @@ Die Integration ist ein unabhängiges Community-Projekt. Hänge an öffentliche 
 - Weitere Konten lassen sich über **Einstellungen → Geräte & Dienste → Integration hinzufügen** verbinden. Die Dashboard-Karte zeigt die Ausleihen der verbundenen Konten gemeinsam.
 
 Aktualisiere bei einer manuell installierten Dashboard-Karte auch die JavaScript-Datei und erhöhe gegebenenfalls den Versionsparameter ihrer Ressourcen-URL. Die Benachrichtigung zum Rückgabetermin kannst du über den Rückgabewarnsensor und eine eigene Home-Assistant-Automation einrichten.
+
+## Neuerungen in 1.4.0
+
+- Mehrere Ausleihen auswählen und mit einer Bestätigung verlängern.
+- Vom Katalog gemeldete Vormerksperren am Medium anzeigen und vor jeder Verlängerung den aktuellen Stand prüfen.
+- Offene Gebühren im Bibliotheks-Popup anzeigen. Ausleihverlauf und Listen sind direkt verlinkt.
