@@ -32,6 +32,7 @@ class LibraryLoans(CoordinatorEntity, SensorEntity):
     def extra_state_attributes(self) -> dict:
         return {
             "konto": ACCOUNT_URL,
+            "offene_gebuehren_cent": self.coordinator.fee_cents,
             "bibliothek_entry_id": self.coordinator.config_entry.entry_id,
             "ausleihen": [
                 {
