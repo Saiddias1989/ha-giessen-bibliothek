@@ -36,13 +36,19 @@ class LibraryCoordinator(DataUpdateCoordinator[tuple[Loan, ...]]):
             update_interval=timedelta(hours=1),
         )
         self.client = client
+        self.fee_cents: int | None = None
         self._request_lock = Lock()
         self._last_renewal_attempt: dict[str, tuple[str, int | None, str]] = {}
 
     async def _async_update_data(self) -> tuple[Loan, ...]:
         try:
             async with self._request_lock:
-                return await self.hass.async_add_executor_job(self.client.fetch_checkouts)
+                loans = await self.hass.async_add_executor_job(self.client.fetch_checkouts)
+                try:
+                    self.fee_cents = await self.hass.async_add_executor_job(self.client.fetch_fee_cents)
+                except (OSError, InvalidPage):
+                    self.fee_cents = None
+                return loans
         except InvalidAuthentication as err:
             raise ConfigEntryAuthFailed("Library login was rejected") from err
         except HTTPError as err:
