@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from asyncio import Lock
+from dataclasses import asdict
+from time import monotonic
 from datetime import timedelta
 import logging
 import re
@@ -18,6 +20,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .catalog import search_catalog
 from .koha import InvalidAuthentication, InvalidPage, KohaClient, Loan
 
 DOMAIN = "giessen_bibliothek"
@@ -82,7 +85,35 @@ class LibraryCoordinator(DataUpdateCoordinator[tuple[Loan, ...]]):
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, _websocket_renew)
+    websocket_api.async_register_command(hass, _websocket_catalog)
     return True
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/catalog_search",
+    vol.Required("query"): str,
+    vol.Optional("field", default="all"): vol.In(("all", "title", "author", "isbn")),
+})
+@websocket_api.async_response
+async def _websocket_catalog(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    query = msg["query"].strip()
+    if not 2 <= len(query) <= 120:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, "Invalid catalogue search")
+        return
+    lock, rate = hass.data.setdefault(f"{DOMAIN}_catalog", (Lock(), {"last": float("-inf")}))
+    if lock.locked() or monotonic() - rate["last"] < 1:
+        connection.send_result(msg["id"], {"status": "busy"})
+        return
+    async with lock:
+        rate["last"] = monotonic()
+        try:
+            url, hits = await hass.async_add_executor_job(search_catalog, query, msg["field"])
+        except (OSError, InvalidPage, ValueError):
+            connection.send_result(msg["id"], {"status": "unavailable"})
+            return
+    connection.send_result(msg["id"], {
+        "status": "ok", "url": url, "hits": [asdict(hit) for hit in hits],
+    })
 
 
 @websocket_api.require_admin

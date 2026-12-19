@@ -51,3 +51,20 @@ Aktualisiere bei einer manuell installierten Dashboard-Karte auch die JavaScript
 - Mehrere Ausleihen auswählen und mit einer Bestätigung verlängern.
 - Vom Katalog gemeldete Vormerksperren am Medium anzeigen und vor jeder Verlängerung den aktuellen Stand prüfen.
 - Offene Gebühren im Bibliotheks-Popup anzeigen. Ausleihverlauf und Listen sind direkt verlinkt.
+
+## Teststand: Katalogsuche
+
+Der Kartenreiter **Katalog** durchsucht die öffentliche Stadtbibliothek Gießen nach
+Stichwort, Titel, Autor oder ISBN. Er zeigt bis zu 20 Treffer mit dem aktuell im
+Katalog gemeldeten Ausleihstatus. Wenn der Katalog dazu keine Angaben liefert,
+führt der Titellink zum Eintrag im Portal. Die Suche braucht keinen Bibliotheksausweis.
+
+**Im Bibliotheksportal vormerken (1 €)** öffnet die Vormerkseite für den Treffer,
+wenn der Katalog dafür einen Link anbietet. Kontoauswahl, Anmeldung und die
+endgültige Bestätigung bleiben im Portal. Die Karte legt keine Vormerkung an
+und verwendet für die Suche keine hinterlegten Zugangsdaten.
+
+Zum Ausprobieren in einer separaten Home-Assistant-Testinstanz den Ordner
+`custom_components/giessen_bibliothek` und die aktuelle Kartendatei aus diesem
+Zweig zusammen installieren. Nach dem Neustart die Dashboard-Ressource neu laden.
+Die bestehende Kartenkonfiguration bleibt gleich.

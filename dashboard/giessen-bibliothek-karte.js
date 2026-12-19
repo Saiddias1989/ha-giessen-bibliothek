@@ -57,6 +57,17 @@ class SaidLibraryLoans extends HTMLElement {
         :host{display:block;color:var(--primary-text-color,#f4f0e9)}
         *{box-sizing:border-box}
         ha-card{padding:clamp(12px,3vw,19px);border-radius:16px;background:var(--ha-card-background,#26303e)}
+        [hidden]{display:none!important}
+        .library-views{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+        .library-views button[aria-pressed=true]{border-color:var(--primary-color,#b7d5bd);font-weight:650}
+        .catalog-search{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin-bottom:10px}
+        .catalog-search label{display:grid;gap:4px;font-size:13px}
+        .catalog-search label:first-child{flex:1 1 155px}
+        .catalog-search :is(input,select){min-height:36px;border-radius:8px;padding:5px 8px;
+          color:var(--primary-text-color);background:var(--card-background-color,#26303e);
+          border:1px solid var(--divider-color,#ffffff24);font:inherit;min-width:0}
+        .catalog-hit{display:grid;grid-template-columns:1fr;gap:4px;font-size:13px}
+        .catalog-hit>a:first-child{font-weight:650}.catalog-more{margin-top:8px}
         p{margin:0} header{display:grid;gap:6px;margin:0 0 7px}
         h2{margin:0 0 2px;font-size:19px;font-weight:650}
         .summary{font-size:14px;font-weight:650}
@@ -86,13 +97,40 @@ class SaidLibraryLoans extends HTMLElement {
         @media(max-width:370px){li{grid-template-columns:44px minmax(0,1fr);gap:8px}.cover{width:44px;min-height:62px}}
       </style>
       <ha-card>
-        <header><h2 hidden>Stadtbibliothek Gießen</h2><p class="summary"></p><p class="feedback" role="status"></p><div class="fees"></div><div class="batch"></div></header>
+        <h2 hidden>Stadtbibliothek Gießen</h2>
+        <nav class="library-views" aria-label="Bibliotheksansicht">
+          <button type="button" data-view="loans" aria-pressed="true">Ausgeliehen</button>
+          <button type="button" data-view="catalog" aria-pressed="false">Katalog</button>
+        </nav>
+        <section data-panel="loans">
+        <header><p class="summary"></p><p class="feedback" role="status"></p><div class="fees"></div><div class="batch"></div></header>
         <ul aria-label="Ausgeliehene Medien"></ul>
         <footer><a href="${accountUrl}" target="_blank" rel="noopener noreferrer">Bibliothekskonto öffnen</a> · <a href="https://sb-giessen.lmscloud.net/cgi-bin/koha/opac-readingrecord.pl" target="_blank" rel="noopener noreferrer">Ausleihverlauf</a> · <a href="https://sb-giessen.lmscloud.net/cgi-bin/koha/opac-shelves.pl?op=list" target="_blank" rel="noopener noreferrer">Listen</a></footer>
+        </section>
+        <section data-panel="catalog" hidden aria-label="Katalog">
+          <form class="catalog-search">
+            <label>Suchbegriff<input name="query" type="search" required minlength="2" maxlength="120" placeholder="z. B. Pettersson"></label>
+            <label>Suchfeld<select name="field">
+              <option value="all">Alles</option><option value="title">Titel</option>
+              <option value="author">Autor</option><option value="isbn">ISBN</option>
+            </select></label>
+            <button type="submit" class="primary">Suchen</button>
+          </form>
+          <p class="catalog-status" role="status"></p>
+          <ul class="catalog-results" aria-label="Katalogtreffer"></ul>
+          <p class="catalog-more"></p>
+        </section>
       </ha-card>`;
     this._summary = this.shadowRoot.querySelector('.summary');
     this._feedback = this.shadowRoot.querySelector('.feedback');
     this._list = this.shadowRoot.querySelector('ul');
+    for (const toggle of this.shadowRoot.querySelectorAll('[data-view]')) {
+      toggle.addEventListener('click', () => this._setView(toggle.dataset.view));
+    }
+    this.shadowRoot.querySelector('.catalog-search').addEventListener('submit', event => {
+      event.preventDefault();
+      this._searchCatalog();
+    });
     this._blockedRevision = new Set();
     this._selection = new Set();
   }
@@ -106,6 +144,81 @@ class SaidLibraryLoans extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     this.render();
+  }
+
+  _setView(view) {
+    for (const name of ['loans', 'catalog']) {
+      const shown = name === view;
+      this.shadowRoot.querySelector('[data-panel="' + name + '"]').hidden = !shown;
+      this.shadowRoot.querySelector('[data-view="' + name + '"]').setAttribute('aria-pressed', String(shown));
+    }
+  }
+
+  _catalogLink(raw, path, label) {
+    try {
+      const url = new URL(raw);
+      if (url.origin !== 'https://sb-giessen.lmscloud.net' ||
+          url.username || url.password || url.pathname !== '/cgi-bin/koha/' + path) return null;
+      const link = element('a', '', label);
+      link.href = url.href;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      return link;
+    } catch { return null; }
+  }
+
+  async _searchCatalog() {
+    const form = this.shadowRoot.querySelector('.catalog-search');
+    const status = this.shadowRoot.querySelector('.catalog-status');
+    const results = this.shadowRoot.querySelector('.catalog-results');
+    const more = this.shadowRoot.querySelector('.catalog-more');
+    const query = form.elements.namedItem('query').value.trim();
+    const field = form.elements.namedItem('field').value;
+    const submit = form.querySelector('button');
+    if (submit.disabled) return;
+    if (query.length < 2 || query.length > 120) {
+      status.textContent = 'Gib 2 bis 120 Zeichen ein.';
+      return;
+    }
+    const hass = this._hass;
+    if (!hass || hass.connected === false || typeof hass.callWS !== 'function') {
+      status.textContent = 'Home Assistant ist gerade nicht verbunden.';
+      return;
+    }
+    submit.disabled = true;
+    results.replaceChildren();
+    more.replaceChildren();
+    status.textContent = 'Suche im Gießener Katalog …';
+    try {
+      const response = await hass.callWS({type: 'giessen_bibliothek/catalog_search', query, field});
+      if (response?.status === 'busy') {
+        status.textContent = 'Der Katalog wird gerade abgefragt. Versuch es gleich nochmal.';
+        return;
+      }
+      if (response?.status !== 'ok' || !Array.isArray(response.hits)) {
+        status.textContent = 'Der Katalog ist momentan nicht erreichbar.';
+        return;
+      }
+      status.textContent = response.hits.length ? 'Treffer für „' + query + '“ (bis zu 20)' :
+        'Keine Treffer für „' + query + '“.';
+      for (const hit of response.hits) {
+        const row = element('li', 'catalog-hit');
+        const detail = this._catalogLink(hit.detail_url, 'opac-detail.pl', hit.title);
+        row.append(detail || element('strong', '', hit.title));
+        if (hit.author) row.append(element('small', '', hit.author));
+        row.append(element('span', '', hit.availability || 'Verfügbarkeit im Katalog prüfen'));
+        const hold = this._catalogLink(hit.hold_url, 'opac-reserve.pl', 'Im Bibliotheksportal vormerken (1 €)');
+        if (hold) row.append(hold);
+        results.append(row);
+      }
+      const full = this._catalogLink(response.url, 'opac-search.pl', 'Alle Ergebnisse im Katalog öffnen');
+      if (full && response.hits.length) more.append(full);
+    } catch (error) {
+      status.textContent = error?.code === 'unknown_command' ?
+        'Aktualisiere auch die Integration, nicht nur diese Karte.' : 'Die Suche ist fehlgeschlagen.';
+    } finally {
+      submit.disabled = false;
+    }
   }
 
   _getLoans() {
