@@ -101,6 +101,7 @@ class SaidLibraryLoans extends HTMLElement {
         <nav class="library-views" aria-label="Bibliotheksansicht">
           <button type="button" data-view="loans" aria-pressed="true">Ausgeliehen</button>
           <button type="button" data-view="catalog" aria-pressed="false">Katalog</button>
+          <button type="button" data-view="wishes" aria-pressed="false">Wunschzettel</button>
         </nav>
         <section data-panel="loans">
         <header><p class="summary"></p><p class="feedback" role="status"></p><div class="fees"></div><div class="batch"></div></header>
@@ -120,7 +121,16 @@ class SaidLibraryLoans extends HTMLElement {
           <ul class="catalog-results" aria-label="Katalogtreffer"></ul>
           <p class="catalog-more"></p>
         </section>
-      </ha-card>`;
+      <section data-panel="wishes" hidden aria-label="Familien-Wunschzettel">
+        <p>Gemeinsamer Wunschzettel. Prüfung um 8 und 18 Uhr. Vormerkungen nur im Bibliotheksportal.</p>
+        <form class="catalog-search wish-form">
+          <label>Titel oder Autor<input name="query" type="search" required minlength="2" maxlength="120" placeholder="z. B. Findus"></label>
+          <label>Suchen nach<select name="field"><option value="title">Titel</option><option value="author">Autor</option></select></label>
+          <button type="submit" class="primary">Wunsch merken</button>
+        </form>
+        <p class="wish-status" role="status"></p>
+        <ul class="catalog-results" aria-label="Gespeicherte Wünsche"></ul>
+      </section></ha-card>`;
     this._summary = this.shadowRoot.querySelector('.summary');
     this._feedback = this.shadowRoot.querySelector('.feedback');
     this._list = this.shadowRoot.querySelector('ul');
@@ -130,6 +140,12 @@ class SaidLibraryLoans extends HTMLElement {
     this.shadowRoot.querySelector('.catalog-search').addEventListener('submit', event => {
       event.preventDefault();
       this._searchCatalog();
+    });
+    this.shadowRoot.querySelector('.wish-form').addEventListener('submit', event => {
+      event.preventDefault();
+      const query = event.currentTarget.querySelector('input');
+      const field = event.currentTarget.querySelector('select');
+      this._wishlist('add', {query:query.value.trim(), field:field.value});
     });
     this._blockedRevision = new Set();
     this._selection = new Set();
@@ -147,10 +163,80 @@ class SaidLibraryLoans extends HTMLElement {
   }
 
   _setView(view) {
-    for (const name of ['loans', 'catalog']) {
+    if (view === 'wishes') this._wishlist();
+    for (const name of ['loans', 'catalog', 'wishes']) {
       const shown = name === view;
       this.shadowRoot.querySelector('[data-panel="' + name + '"]').hidden = !shown;
       this.shadowRoot.querySelector('[data-view="' + name + '"]').setAttribute('aria-pressed', String(shown));
+    }
+  }
+
+  async _wishlist(action = 'list', extra = {}) {
+    if (this._wishlistBusy) return;
+    const panel = this.shadowRoot.querySelector('[data-panel="wishes"]');
+    const status = panel.querySelector('.wish-status');
+    const list = panel.querySelector('.catalog-results');
+    const form = panel.querySelector('form');
+    const editable = [...form.querySelectorAll('input, select, button')];
+    this._wishlistBusy = true;
+    editable.forEach(el => { el.disabled = true; });
+    list.querySelectorAll('button').forEach(el => { el.disabled = true; });
+    status.textContent = action === 'add' ? 'Wunsch wird gespeichert …' : 'Wunschzettel wird geladen …';
+    try {
+      const answer = await this._hass.callWS({type:'giessen_bibliothek/wishes', action, ...extra});
+      if (answer.error) {
+        status.textContent = {
+          duplicate: 'Den Wunsch habt ihr schon gespeichert.',
+          limit: 'Der Wunschzettel ist voll (20 Wünsche).',
+          invalid: 'Gib bitte einen Titel oder Autor ein.'
+        }[answer.error] || 'Der Wunsch konnte nicht gespeichert werden.';
+        return;
+      }
+      if (action === 'add') form.querySelector('input').value = '';
+      status.textContent = answer.items.length
+        ? (action === 'add' ? 'Wunsch gespeichert.' : '')
+        : 'Noch keine Wünsche eingetragen.';
+      list.replaceChildren();
+      for (const wish of answer.items) {
+        const row = element('li', 'catalog-hit');
+        const label = wish.field === 'author' ? 'Autor: ' : 'Titel: ';
+        row.append(element('strong', '', label + wish.query));
+        const hits = wish.hits || [];
+        const available = hits.some(h => h.stock === 'available');
+        const unknown = hits.some(h => h.stock === 'unknown');
+        const text = available ? '✓ Ausleihbar in Gießen'
+          : unknown ? 'Verfügbarkeit nicht eindeutig'
+          : hits.length ? 'Derzeit nicht ausleihbar'
+          : wish.checked ? 'Noch kein Treffer' : 'Wartet auf erste Prüfung';
+        row.append(element('span', '', wish.error
+          ? 'Katalog gerade nicht erreichbar. ' + (wish.checked ? 'Letzter Stand: ' + text : '')
+          : text));
+        if (wish.checked) row.append(element('small', '', 'Geprüft: ' + new Date(wish.checked).toLocaleString('de-DE', {dateStyle:'short', timeStyle:'short'})));
+        for (const hit of hits) {
+          const detail = this._catalogLink(hit.detail_url, 'opac-detail.pl', hit.title);
+          if (detail) row.append(detail);
+          if (hit.author) row.append(element('small', '', hit.author));
+          row.append(element('small', '', hit.availability));
+          if (hit.stock === 'unavailable') {
+            const hold = this._catalogLink(hit.hold_url, 'opac-reserve.pl', 'Vormerkung im Portal prüfen (1 €)');
+            if (hold) row.append(hold);
+          }
+        }
+        const more = this._catalogLink(wish.url, 'opac-search.pl', 'Alle Katalogtreffer ansehen');
+        if (more) row.append(more);
+        const remove = element('button', '', 'Wunsch entfernen');
+        remove.type = 'button';
+        remove.setAttribute('aria-label', 'Wunsch entfernen: ' + wish.query);
+        remove.addEventListener('click', () => this._wishlist('remove', {wish_id:wish.id}));
+        row.append(remove);
+        list.append(row);
+      }
+    } catch (error) {
+      status.textContent = 'Wunschzettel momentan nicht erreichbar. Öffne den Reiter gleich nochmal.';
+    } finally {
+      this._wishlistBusy = false;
+      editable.forEach(el => { el.disabled = false; });
+      list.querySelectorAll('button').forEach(el => { el.disabled = false; });
     }
   }
 

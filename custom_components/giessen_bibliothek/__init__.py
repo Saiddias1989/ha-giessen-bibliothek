@@ -21,6 +21,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .catalog import search_catalog
+from .wishes import setup_wishes
 from .koha import InvalidAuthentication, InvalidPage, KohaClient, Loan
 
 DOMAIN = "giessen_bibliothek"
@@ -86,6 +87,7 @@ class LibraryCoordinator(DataUpdateCoordinator[tuple[Loan, ...]]):
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, _websocket_renew)
     websocket_api.async_register_command(hass, _websocket_catalog)
+    await setup_wishes(hass)
     return True
 
 

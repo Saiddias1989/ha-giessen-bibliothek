@@ -68,3 +68,40 @@ Zum Ausprobieren in einer separaten Home-Assistant-Testinstanz den Ordner
 `custom_components/giessen_bibliothek` und die aktuelle Kartendatei aus diesem
 Zweig zusammen installieren. Nach dem Neustart die Dashboard-Ressource neu laden.
 Die bestehende Kartenkonfiguration bleibt gleich.
+
+
+## Teststand: Familien-Wunschzettel
+
+Im Reiter **Wunschzettel** können angemeldete Home-Assistant-Nutzer Titel oder
+Autoren für die gemeinsame Liste speichern und wieder entfernen (bis zu 20).
+Sie sehen den letzten Ausleihstatus und Links zum Gießener Katalog. Die Suche
+wird beim Hinzufügen nach Möglichkeit sofort und danach um **8 und 18 Uhr**
+(Home-Assistant-Zeitzone) ausgeführt, auch bei geschlossenem Dashboard.
+Nur der Suchbegriff wird an den öffentlichen Katalog gesendet. Es werden
+keine Bibliothekskonten verwendet, keine Vormerkungen angelegt und keine
+Gebühren ausgelöst.
+
+Die erste erfolgreiche Prüfung setzt den Ausgangsstand. Wenn danach ein Treffer
+neu ausleihbar wird, sendet Home Assistant das Ereignis
+`giessen_bibliothek_wish_available`. Ohne eigene Automation wird **keine Push**
+versendet. Beispiel für eine optionale Automation (den Platzhalter durch
+den Dienst der eigenen Companion App ersetzen):
+
+```yaml
+alias: Stadtbibliothek – Wunsch ist ausleihbar
+triggers:
+  - trigger: event
+    event_type: giessen_bibliothek_wish_available
+actions:
+  - action: notify.mobile_app_DEIN_GERAET
+    data:
+      title: Stadtbibliothek – Wunsch ausleihbar
+      message: "{{ trigger.event.data.title }}"
+      data:
+        url: "{{ trigger.event.data.detail_url }}"
+mode: queued
+```
+
+Dieser Zweig ist ein Teststand, kein HACS-Release. Für einen Test die Integration
+und die Kartendatei aus demselben Zweig installieren, Home Assistant neu
+starten und die Dashboard-Ressource neu laden.
